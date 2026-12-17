@@ -51,9 +51,62 @@ function loadQuestions() {
   state.index = 0; resetAnswer(); render(); $('statusbar').textContent = '';
 }
 function resetAnswer() { state.selected = new Set(); state.revealed = null; state.draft = ''; }
-function gradeFor(answer) {
-  if (!answer?.answer_key || answer.answer_status !== 'source_answer_present') return null;
-  const key = new Set(answer.answer_key);
+const correctionKey = q => 'tcm-correction:' + q.id;
+function correctionFor(q) {
+  const value = readStored(correctionKey(q), '');
+  if (typeof value !== 'string' || !value.trim()) return '';
+  if (!q.options.length) return value;
+  if (q.question_type !== 'Multiple' && value.length !== 1) return '';
+  return [...value].every(letter => q.options.some(o => o.letter === letter)) ? value : '';
+}
+function correctionEditor(q, original, saved) {
+  const multi = q.question_type === 'Multiple';
+  const value = saved || (q.options.length ? original.answer_key : original.answer_text) || '';
+  const fields = q.options.length
+    ? '<fieldset><legend>' + (multi ? '勾选所有正确选项' : '选择正确选项') + '</legend>' +
+      q.options.map(o => '<label><input name="key" type="' + (multi ? 'checkbox' : 'radio') +
+        '" value="' + esc(o.letter) + '"' + (value.includes(o.letter) ? ' checked' : '') + '>' +
+        esc(o.letter + ' · ' + o.text) + '</label>').join('') + '</fieldset>'
+    : '<label>参考答案<textarea name="text" rows="5">' + esc(value) + '</textarea></label>';
+  return '<details class="correction"><summary>更正答案</summary><form id="correctionForm">' +
+    '<p class="sub">仅保存在当前浏览器。选择题将按更正后的答案判分。</p>' + fields +
+    '<div role="alert" id="correctionError"></div><div class="correction-actions">' +
+    '<button class="button primary">保存更正</button><button class="button" type="reset">取消</button>' +
+    (saved ? '<button class="button" type="button" id="restoreAnswer">恢复原答案</button>' : '') +
+    '</div></form></details>';
+}
+function bindCorrection(q) {
+  const form = $('correctionForm');
+  function save(value) {
+    try {
+      if (value) localStorage.setItem(correctionKey(q), JSON.stringify(value));
+      else localStorage.removeItem(correctionKey(q));
+    } catch {
+      $('correctionError').textContent = '更新失败，请检查浏览器存储权限和剩余空间。';
+      return;
+    }
+    render();
+    $('statusbar').textContent = value ? '更正已保存在当前浏览器。' : '已恢复原答案。';
+    document.querySelector('.answer').scrollIntoView({block:'nearest'});
+  }
+  form.onsubmit = event => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const value = q.options.length ? data.getAll('key').join('') : data.get('text').trim();
+    if (!value) {
+      $('correctionError').textContent = q.options.length ? '请至少选择一项。' : '请输入参考答案。';
+      return;
+    }
+    save(value);
+  };
+  form.onreset = () => {
+    $('correctionError').textContent = '';
+    form.closest('details').open = false;
+  };
+  $('restoreAnswer')?.addEventListener('click', () => save(''));
+}
+function gradeFor(key) {
+  if (!key.size || !state.selected.size) return null;
   return key.size === state.selected.size && [...key].every(l => state.selected.has(l));
 }
 function sourceLabel(s) {
@@ -70,8 +123,11 @@ function render() {
   $('previous').disabled = state.index === 0;
   $('next').disabled = $('nextTop').disabled = state.index === state.questions.length - 1;
   const multi = q.question_type === 'Multiple', reveal = state.revealed;
-  const grade = gradeFor(reveal), key = new Set(reveal?.answer_key || '');
-  const tagclass = q.answer_status === 'needs_review' ? 'review' : q.answer_status === 'not_in_source' ? 'none' : '';
+  const saved = correctionFor(q);
+  const canGrade = q.options.length && (saved || q.answer_status === 'source_answer_present');
+  const key = new Set(reveal && canGrade ? saved || reveal.answer_key || '' : '');
+  const grade = gradeFor(key);
+  const tagclass = saved ? '' : q.answer_status === 'needs_review' ? 'review' : q.answer_status === 'not_in_source' ? 'none' : '';
   let body = '';
   if (q.options.length) {
     body = '<div class="sub selection-hint">' + (multi ? '多项选择 · 可选多项' : '单项选择') + '</div><div class="choices">' + q.options.map((o,i) => {
@@ -85,33 +141,36 @@ function render() {
   }
   let answer = '';
   if (reveal) {
-    const result = grade === null ? '本题不自动判分' : grade ? '回答正确' : '回答不正确';
+    const result = grade === null ? (key.size ? '未作答' : '本题不自动判分') : grade ? '回答正确' : '回答不正确';
     const evidence = (reveal.evidence || []).map(e => '<div class="evidence-entry"><div>' + esc(e.source_name || '原文依据') + (e.source_page ? ' · PDF第' + esc(e.source_page) + '页' : '') + '</div><div class="answer-text">' + esc(e.evidence_text) + '</div></div>').join('');
     answer = '<div class="answer ' + tagclass + '"><div class="answer-title">' + result + '</div>' +
-      (grade !== null ? '<div class="sub">你的选择 ' + esc([...state.selected].sort().join('')) + ' · 原文答案 ' + esc(reveal.answer_key) + '</div>' : '') +
+      (grade !== null ? '<div class="sub">你的选择 ' + esc([...state.selected].sort().join('')) + (saved ? '' : ' · 原文答案 ' + esc(reveal.answer_key)) + '</div>' : '') +
+      (saved ? '<div class="answer-text">我的更正：' + esc(saved) + '</div><details class="evidence"><summary>查看原答案及依据</summary>' : '') +
       '<div class="answer-text">' + esc(reveal.answer_text || (q.answer_status === 'needs_review' ? '尚无可确认的答案，请对照来源核实。' : '原资料中尚未匹配到可确认的答案。')) + '</div>' +
       (q.answer_status === 'needs_review' ? '<div class="sub">需核对：' + esc(q.extraction_status) + '</div>' : '') +
-      (evidence ? '<details class="evidence"><summary>查看答案原文依据（' + (reveal.evidence || []).length + '）</summary>' + evidence + '</details>' : '') + '</div>';
+      (evidence ? '<details class="evidence"><summary>查看答案原文依据（' + (reveal.evidence || []).length + '）</summary>' + evidence + '</details>' : '') +
+      (saved ? '</details>' : '') + correctionEditor(q, reveal, saved) + '</div>';
   }
   const sources = q.sources || [];
   const provenance = sources.length > 1 ? '<details class="source"><summary>来源：' + esc(sourceLabel(sources[0])) + ' · 共 ' + sources.length + ' 处记录</summary>' + sources.slice(1).map(s => '<div>' + esc(sourceLabel(s)) + '</div>').join('') + '</details>' : '<div class="source">来源：' + esc(sourceLabel(sources[0])) + '</div>';
-  $('questionRegion').innerHTML = '<article class="question"><div class="qmeta"><span class="tag">' + esc(q.subject) + '</span><span class="tag type">' + esc(q.chapters[0] || q.topic || '未分类') + '</span><span class="tag type">' + esc(state.meta.types[q.question_type] || q.question_type || '问答 / 原文题') + '</span><span class="tag status ' + tagclass + '">' + esc(statusNames[q.answer_status]) + '</span></div>' +
+  $('questionRegion').innerHTML = '<article class="question"><div class="qmeta"><span class="tag">' + esc(q.subject) + '</span><span class="tag type">' + esc(q.chapters[0] || q.topic || '未分类') + '</span><span class="tag type">' + esc(state.meta.types[q.question_type] || q.question_type || '问答 / 原文题') + '</span><span class="tag status ' + tagclass + '">' + esc(saved ? '已更正 · 仅本机' : statusNames[q.answer_status]) + '</span></div>' +
     (q.group_context ? '<div class="group-context"><div class="sub">共用题干 / 题组说明</div>' + esc(q.group_context) + '</div>' : '') +
-    '<p class="qtext">' + esc(q.question_text) + '</p>' + body + answer + provenance + '</article><div class="answer-control"><button class="button ' + (reveal ? '' : 'primary') + '" id="toggleAnswer">' + (reveal ? '收起答案' : q.options.length && q.answer_status === 'source_answer_present' ? '提交并查看答案' : '查看参考答案') + '</button></div>';
+    '<p class="qtext">' + esc(q.question_text) + '</p>' + body + answer + provenance + '</article><div class="answer-control"><button class="button ' + (reveal ? '' : 'primary') + '" id="toggleAnswer">' + (reveal ? '收起答案' : canGrade ? '提交并查看答案' : '查看参考答案') + '</button></div>';
   $('questionRegion').querySelectorAll('[data-option]').forEach(button => button.addEventListener('click', () => {
     const letter = q.options[Number(button.dataset.option)].letter;
     if (multi) state.selected.has(letter) ? state.selected.delete(letter) : state.selected.add(letter);
     else state.selected = new Set([letter]);
     render();
   }));
+  if (reveal) bindCorrection(q);
   $('draft')?.addEventListener('input', event => { state.draft = event.target.value; });
   $('toggleAnswer').addEventListener('click', toggleAnswer);
   $('position').textContent = '第 ' + (state.index + 1).toLocaleString() + ' / ' + state.questions.length.toLocaleString() + ' 题' + (state.answered.has(q.id) ? ' · 已作答 / 核对' : '');
 }
 async function toggleAnswer() {
-  if (state.revealed) { state.revealed = null; render(); return; }
+  if (state.revealed) { state.revealed = null; $('statusbar').textContent = ''; render(); return; }
   const q = current();
-  if (q.options.length && q.answer_status === 'source_answer_present' && !state.selected.size) {
+  if (q.options.length && (correctionFor(q) || q.answer_status === 'source_answer_present') && !state.selected.size) {
     $('statusbar').textContent = '请先选择答案，再提交核对。'; return;
   }
   const button = $('toggleAnswer'); button.disabled = true; button.textContent = '正在读取答案…';
@@ -120,8 +179,7 @@ async function toggleAnswer() {
     if (current()?.id !== q.id) return;
     state.revealed = answer; state.answered.add(q.id);
     persist('tcm-answered', [...state.answered]);
-    const grade = gradeFor(answer);
-    $('statusbar').textContent = grade === null ? '已展开原文参考答案，本题不判分。' : grade ? '回答正确。' : '回答不正确，请核对原文答案。';
+    $('statusbar').textContent = '';
     render();
   } catch {
     button.disabled = false; button.textContent = '重新读取答案';

@@ -18,3 +18,12 @@ textarea:focus-visible{outline:3px solid #78a892;outline-offset:2px}.choice{min-
 .choice:disabled:hover{background:inherit}.choice.correct:disabled:hover{background:var(--soft)}.choice.incorrect:disabled:hover{background:var(--redbg)}
 @media(max-width:800px){.filters{max-height:none;overflow:visible}.topline{align-items:flex-start}}
 @media(max-width:480px){.topline{gap:8px}.database-count{max-width:45%}.question-nav{justify-content:space-between}.qmeta{gap:6px}.tag{overflow-wrap:anywhere;max-width:100%}}
+
+.correction{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
+.correction summary{cursor:pointer;color:var(--green);font-weight:650;padding:5px 0}
+.correction fieldset{border:0;padding:0;margin:0;min-width:0}
+.correction legend{font-weight:600;padding:0}
+.correction fieldset label{display:flex;gap:10px;align-items:baseline;cursor:pointer;padding:9px 0;overflow-wrap:anywhere}
+.correction input{accent-color:var(--green);width:17px;height:17px;flex:none;margin:0}
+.correction-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+#correctionError{color:#863a34}
